@@ -35,6 +35,10 @@ inputs:
     description: "Path to JSON file defining zShield Pro protection settings"
     required: false
 
+  certificate_file:
+    description: "Path to DER-encoded certificate file (.der) used for signature verification"
+    required: false
+
   timeout_minutes:
     description: "Maximum time to wait for protection to complete (default: 60)"
     required: false

@@ -134,7 +134,7 @@ Path to the mobile application binary to be protected.
 Supported formats:
 
 - Android: APK, AAB  
-- iOS: IPA  
+- iOS: xcarchive  
 
 Only a single file is processed per action execution.
 

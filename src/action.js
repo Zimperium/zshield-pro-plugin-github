@@ -20,6 +20,8 @@ const groupName = core.getInput('group_name', { required: true });
 const protectionJsonInline = core.getInput('app_protection_request', { required: false });
 const protectionJsonFile = core.getInput('app_protection_request_file', { required: false });
 
+const certificateFileInput = core.getInput('certificate_file', { required: false });
+
 const timeoutMinutes = parseInt(core.getInput('timeout_minutes') || '60', 10);
 const pollIntervalSeconds = parseInt(core.getInput('poll_interval_seconds') || '15', 10);
 const outputFileInput = core.getInput('output_file', { required: false });
@@ -235,12 +237,24 @@ function buildProtectionRequest(teamId, groupId) {
 /* =========================
  * Protect + Poll
  * ========================= */
-async function submitProtect(filePath, protectionRequest) {
+async function submitProtect(filePath, protectionRequest, certificateFile) {
   const auth = await loginHttpRequest();
 
   const form = new FormData();
   form.append('file', fs.createReadStream(filePath));
   form.append('appProtectionRequest', JSON.stringify(protectionRequest), { contentType: 'application/json' });
+
+  if (certificateFile) {
+    const certAbs = ensureAbs(certificateFile);
+    if (!fs.existsSync(certAbs)) throw new Error(`Certificate file not found: ${certAbs}`);
+    if (path.extname(certAbs).toLowerCase() !== '.der') {
+      throw new Error('Certificate must be in .der format (DER-encoded). Provide a .der file, not .pem');
+    }
+    form.append('certificateFile', fs.createReadStream(certAbs), {
+      filename: path.basename(certAbs),
+      contentType: 'application/x-x509-ca-cert'
+    });
+  }
 
   const resp = await axios.post(`${baseUrl}/api/zapp/public/v1/builds/protect`, form, {
     headers: { ...form.getHeaders(), Authorization: `Bearer ${auth.accessToken}` },
@@ -373,7 +387,13 @@ async function run() {
   core.info(`Submitting protection job for ${file}`);
 
   const protectionRequest = buildProtectionRequest(teamId, groupId);
-  const submitResp = await submitProtect(file, protectionRequest);
+
+  const certToSend = protectionRequest.signatureVerification && certificateFileInput ? certificateFileInput : null;
+  if (certificateFileInput && !protectionRequest.signatureVerification) {
+    core.info('certificate_file provided but signatureVerification not enabled in protection settings; certificate will be ignored');
+  }
+
+  const submitResp = await submitProtect(file, protectionRequest, certToSend);
 
   const buildId = submitResp.buildId;
   if (!buildId) throw new Error(`Protect response missing buildId: ${JSON.stringify(submitResp)}`);
