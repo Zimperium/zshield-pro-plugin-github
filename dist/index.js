@@ -29334,6 +29334,771 @@ module.exports = {
 
 /***/ }),
 
+/***/ 9729:
+/***/ ((module) => {
+
+function createApiClient({ http, auth, baseUrl, core, fs, path, createFormData }) {
+  async function authorizedHeaders(extraHeaders = {}) {
+    const login = await auth.login();
+    return {
+      ...extraHeaders,
+      Authorization: `Bearer ${login.accessToken}`
+    };
+  }
+
+  async function getTeams() {
+    const response = await http.get(`${baseUrl}/api/auth/public/v1/teams`, {
+      headers: await authorizedHeaders()
+    });
+
+    if (!response.data || !Array.isArray(response.data.content)) {
+      throw new Error(`Unexpected teams response: ${JSON.stringify(response.data)}`);
+    }
+
+    return response.data.content;
+  }
+
+  async function getGroups() {
+    const response = await http.get(`${baseUrl}/api/mtd-policy/public/v1/groups`, {
+      headers: await authorizedHeaders()
+    });
+
+    if (!Array.isArray(response.data)) {
+      throw new Error(`Unexpected groups response: ${JSON.stringify(response.data)}`);
+    }
+
+    return response.data;
+  }
+
+  async function submitProtect(filePath, protectionRequest, certificateFile) {
+    const form = createFormData();
+    form.append('file', fs.createReadStream(filePath));
+    form.append('appProtectionRequest', JSON.stringify(protectionRequest), {
+      contentType: 'application/json'
+    });
+
+    if (certificateFile) {
+      if (!fs.existsSync(certificateFile)) {
+        throw new Error(`Certificate file not found: ${certificateFile}`);
+      }
+      if (path.extname(certificateFile).toLowerCase() !== '.der') {
+        throw new Error('Certificate must be in .der format (DER-encoded). Provide a .der file, not .pem');
+      }
+      form.append('certificateFile', fs.createReadStream(certificateFile), {
+        filename: path.basename(certificateFile),
+        contentType: 'application/x-x509-ca-cert'
+      });
+    }
+
+    const response = await http.post(`${baseUrl}/api/zapp/public/v1/builds/protect`, form, {
+      headers: await authorizedHeaders(form.getHeaders()),
+      maxBodyLength: Infinity,
+      maxContentLength: Infinity
+    });
+
+    if (!response.data || typeof response.data !== 'object') {
+      throw new Error(`Unexpected protect response: ${JSON.stringify(response.data)}`);
+    }
+
+    return response.data;
+  }
+
+  async function getBuild(buildId) {
+    const response = await http.get(`${baseUrl}/api/zapp/public/v1/builds/${buildId}`, {
+      headers: await authorizedHeaders()
+    });
+
+    if (!response.data || typeof response.data !== 'object') {
+      throw new Error(`Unexpected build response: ${JSON.stringify(response.data)}`);
+    }
+
+    return response.data;
+  }
+
+  async function getProtectedLink(buildId) {
+    const response = await http.get(`${baseUrl}/api/zapp/public/v1/builds/${buildId}/protected`, {
+      headers: await authorizedHeaders({ Accept: 'application/json' })
+    });
+
+    if (!response.data || !response.data.url) {
+      throw new Error(`Unexpected /protected response: ${JSON.stringify(response.data)}`);
+    }
+
+    return response.data;
+  }
+
+  return {
+    getBuild,
+    getGroups,
+    getProtectedLink,
+    getTeams,
+    submitProtect
+  };
+}
+
+module.exports = {
+  createApiClient
+};
+
+
+/***/ }),
+
+/***/ 7874:
+/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
+
+const { PassThrough } = __nccwpck_require__(2203);
+
+const SUPPORTED_ARTIFACTS = {
+  '.apk': { extension: '.apk', label: 'Android APK', isZipLike: true, minBytes: 10000 },
+  '.aab': { extension: '.aab', label: 'Android App Bundle', isZipLike: true, minBytes: 10000 },
+  '.ipa': { extension: '.ipa', label: 'iOS IPA', isZipLike: true, minBytes: 10000 }
+};
+
+function detectArtifactType(filePath, pathModule = __nccwpck_require__(6928)) {
+  const extension = pathModule.extname(filePath).toLowerCase();
+  const artifact = SUPPORTED_ARTIFACTS[extension];
+  if (!artifact) {
+    throw new Error(`Unsupported app file type "${extension || '<none>'}". Supported: .apk, .aab, .ipa`);
+  }
+  return artifact;
+}
+
+function deriveOutputFilename({ inputFile, serverName, outputFile, artifact, pathModule = __nccwpck_require__(6928) }) {
+  const baseName = pathModule.basename(inputFile, pathModule.extname(inputFile));
+  const fallback = `${baseName}_zshield_protected${artifact.extension}`;
+
+  if (outputFile) {
+    return (__nccwpck_require__(4996).sanitizeFilename)(outputFile, fallback);
+  }
+
+  if (serverName) {
+    return (__nccwpck_require__(4996).sanitizeFilename)(serverName, fallback);
+  }
+
+  return fallback;
+}
+
+function cloneReadable(stream) {
+  const clone = new PassThrough();
+  stream.pipe(clone);
+  return clone;
+}
+
+function validateDownloadedArtifact({ fs, outPath, artifact }) {
+  const stats = fs.statSync(outPath);
+  if (stats.size < artifact.minBytes) {
+    const head = fs.readFileSync(outPath).slice(0, 1200).toString('utf8');
+    throw new Error(`Downloaded file is unexpectedly small (${stats.size} bytes). First bytes:\n${head}`);
+  }
+
+  if (!artifact.isZipLike) return stats;
+
+  const fd = fs.openSync(outPath, 'r');
+  const magic = Buffer.alloc(2);
+  fs.readSync(fd, magic, 0, 2, 0);
+  fs.closeSync(fd);
+
+  if (!(magic[0] === 0x50 && magic[1] === 0x4B)) {
+    const head = fs.readFileSync(outPath).slice(0, 800).toString('utf8');
+    throw new Error(`Downloaded file is not a valid ${artifact.label} archive (missing PK). First bytes:\n${head}`);
+  }
+
+  return stats;
+}
+
+function createDownloader({ http, fs, path, core, readStreamSnippet, safeUrlSummary }) {
+  return async function downloadArtifact({
+    signedUrl,
+    inputFile,
+    serverName,
+    outputFile,
+    artifact
+  }) {
+    const outPath = deriveOutputFilename({
+      inputFile,
+      serverName,
+      outputFile,
+      artifact,
+      pathModule: path
+    });
+
+    core.info(`Downloading protected artifact to ${outPath}...`);
+    core.info(`Signed URL (sanitized): ${safeUrlSummary(signedUrl)}`);
+
+    const response = await http.get(signedUrl, {
+      responseType: 'stream',
+      maxRedirects: 10,
+      proxy: false,
+      headers: { Accept: '*/*' },
+      validateStatus: () => true
+    });
+
+    const contentType = String(response.headers && response.headers['content-type'] ? response.headers['content-type'] : '');
+    const contentLength = String(response.headers && response.headers['content-length'] ? response.headers['content-length'] : '');
+    const finalUrl = response.request && response.request.res && response.request.res.responseUrl
+      ? response.request.res.responseUrl
+      : signedUrl;
+
+    core.info(`Download response: status=${response.status} content-type="${contentType}" content-length="${contentLength}"`);
+    core.info(`Final URL (sanitized): ${safeUrlSummary(finalUrl)}`);
+
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`Signed URL download failed HTTP ${response.status}. Body starts:\n${await readStreamSnippet(response.data)}`);
+    }
+
+    if (contentType.includes('text/html') || contentType.includes('application/xml') || contentType.includes('text/xml')) {
+      throw new Error(`Signed URL returned ${contentType}, not a protected artifact. Body starts:\n${await readStreamSnippet(response.data)}`);
+    }
+
+    const writeStream = fs.createWriteStream(outPath);
+    await new Promise((resolve, reject) => {
+      response.data.pipe(writeStream);
+      writeStream.on('finish', resolve);
+      writeStream.on('error', reject);
+    });
+
+    const stats = validateDownloadedArtifact({
+      fs,
+      outPath,
+      artifact
+    });
+
+    core.info(`Download complete: ${outPath} (${stats.size} bytes)`);
+    return outPath;
+  };
+}
+
+module.exports = {
+  SUPPORTED_ARTIFACTS,
+  cloneReadable,
+  createDownloader,
+  deriveOutputFilename,
+  detectArtifactType,
+  validateDownloadedArtifact
+};
+
+
+/***/ }),
+
+/***/ 6495:
+/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
+
+const { base64UrlDecodeToJson } = __nccwpck_require__(4996);
+
+function createAuthManager({ http, baseUrl, clientId, clientSecret, core, now = Date.now }) {
+  let state = {
+    baseUrl,
+    clientId,
+    clientSecret,
+    loginResponse: null
+  };
+
+  function configure(nextState) {
+    state = {
+      ...state,
+      ...nextState
+    };
+  }
+
+  async function login() {
+    core.setSecret(state.clientSecret);
+
+    if (state.loginResponse && state.loginResponse.accessToken) {
+      try {
+        const parts = state.loginResponse.accessToken.split('.');
+        if (parts.length >= 2) {
+          const claims = base64UrlDecodeToJson(parts[1]);
+          if (claims.exp && now() < claims.exp * 1000) {
+            return state.loginResponse;
+          }
+        }
+      } catch (_) {
+        state.loginResponse = null;
+      }
+    }
+
+    const response = await http.post(
+      `${state.baseUrl}/api/auth/v1/api_keys/login`,
+      { clientId: state.clientId, secret: state.clientSecret },
+      { headers: { 'Content-Type': 'application/json' } }
+    );
+
+    state.loginResponse = response.data;
+    if (!state.loginResponse || !state.loginResponse.accessToken) {
+      throw new Error(`Login response missing accessToken: ${JSON.stringify(response.data)}`);
+    }
+
+    core.setSecret(state.loginResponse.accessToken);
+    core.info('Authentication successful');
+    return state.loginResponse;
+  }
+
+  return {
+    configure,
+    login
+  };
+}
+
+module.exports = {
+  createAuthManager
+};
+
+
+/***/ }),
+
+/***/ 3035:
+/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
+
+const path = __nccwpck_require__(6928);
+
+const { detectArtifactType } = __nccwpck_require__(7874);
+const { ensureAbs, normalizeBaseUrl, parsePositiveInt } = __nccwpck_require__(4996);
+
+const MAX_MATCHED_FILES = 5;
+
+function readActionInputs(core) {
+  return {
+    consoleUrl: core.getInput('console_url', { required: true }),
+    clientId: core.getInput('client_id', { required: true }),
+    clientSecret: core.getInput('client_secret', { required: true }),
+    appFilePattern: core.getInput('app_file', { required: true }),
+    teamName: core.getInput('team_name', { required: true }),
+    groupName: core.getInput('group_name', { required: true }),
+    protectionJsonInline: core.getInput('app_protection_request'),
+    protectionJsonFile: core.getInput('app_protection_request_file'),
+    certificateFile: core.getInput('certificate_file'),
+    timeoutMinutes: core.getInput('timeout_minutes'),
+    pollIntervalSeconds: core.getInput('poll_interval_seconds'),
+    outputFile: core.getInput('output_file')
+  };
+}
+
+function normalizeInputs(rawInputs, options = {}) {
+  const pathModule = options.pathModule || path;
+  const timeoutMinutes = parsePositiveInt(rawInputs.timeoutMinutes, 'timeout_minutes', 60);
+  const pollIntervalSeconds = parsePositiveInt(rawInputs.pollIntervalSeconds, 'poll_interval_seconds', 15);
+
+  return {
+    consoleUrl: rawInputs.consoleUrl,
+    baseUrl: normalizeBaseUrl(rawInputs.consoleUrl),
+    clientId: rawInputs.clientId,
+    clientSecret: rawInputs.clientSecret,
+    appFilePattern: rawInputs.appFilePattern,
+    teamName: rawInputs.teamName,
+    groupName: rawInputs.groupName,
+    protectionJsonInline: rawInputs.protectionJsonInline,
+    protectionJsonFile: rawInputs.protectionJsonFile
+      ? ensureAbs(rawInputs.protectionJsonFile, {
+          workspace: options.workspace,
+          cwd: options.cwd,
+          pathModule
+        })
+      : '',
+    certificateFile: rawInputs.certificateFile
+      ? ensureAbs(rawInputs.certificateFile, {
+          workspace: options.workspace,
+          cwd: options.cwd,
+          pathModule
+        })
+      : '',
+    outputFile: rawInputs.outputFile,
+    timeoutMinutes,
+    pollIntervalSeconds,
+    timeoutMs: timeoutMinutes * 60 * 1000,
+    pollIntervalMs: pollIntervalSeconds * 1000,
+    maxMatchedFiles: MAX_MATCHED_FILES
+  };
+}
+
+function finalizeResolvedApp(config, filePath) {
+  const artifact = detectArtifactType(filePath);
+  return {
+    ...config,
+    appFile: filePath,
+    artifact
+  };
+}
+
+module.exports = {
+  finalizeResolvedApp,
+  MAX_MATCHED_FILES,
+  normalizeInputs,
+  readActionInputs
+};
+
+
+/***/ }),
+
+/***/ 7918:
+/***/ ((module) => {
+
+function selectSingleFile(files, pattern, maxFiles) {
+  if (files.length === 0) {
+    throw new Error(`No files found matching pattern: ${pattern}`);
+  }
+  if (files.length > maxFiles) {
+    throw new Error(`Pattern matched ${files.length} files, exceeds max ${maxFiles}. Narrow the pattern.`);
+  }
+  if (files.length !== 1) {
+    throw new Error(`app_file must resolve to exactly 1 file for zShield Pro. Matched: ${files.join(', ')}`);
+  }
+  return files[0];
+}
+
+function createRuntimeFileResolver({ glob, maxFiles }) {
+  return async function resolveAppFile(pattern) {
+    const files = await glob.glob(pattern);
+    return selectSingleFile(files, pattern, maxFiles);
+  };
+}
+
+module.exports = {
+  createRuntimeFileResolver,
+  selectSingleFile
+};
+
+
+/***/ }),
+
+/***/ 4996:
+/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
+
+const path = __nccwpck_require__(6928);
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function ensureAbs(filePath, options = {}) {
+  if (!filePath) return filePath;
+  const pathModule = options.pathModule || path;
+  if (pathModule.isAbsolute(filePath)) return filePath;
+
+  const workspace = options.workspace || process.env.GITHUB_WORKSPACE || options.cwd || process.cwd();
+  return pathModule.join(workspace, filePath);
+}
+
+function normalizeBaseUrl(consoleUrl) {
+  if (!consoleUrl || !/^https?:\/\//i.test(consoleUrl)) {
+    throw new Error(`console_url must include scheme (https://...). Got: ${consoleUrl}`);
+  }
+  return consoleUrl.endsWith('/') ? consoleUrl.slice(0, -1) : consoleUrl;
+}
+
+function parsePositiveInt(rawValue, inputName, defaultValue) {
+  const value = rawValue === undefined || rawValue === null || rawValue === '' ? defaultValue : rawValue;
+  const parsed = Number.parseInt(String(value), 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error(`${inputName} must be a positive integer. Got: ${value}`);
+  }
+  return parsed;
+}
+
+function base64UrlDecodeToJson(b64url) {
+  const normalized = b64url
+    .replace(/-/g, '+')
+    .replace(/_/g, '/')
+    .padEnd(Math.ceil(b64url.length / 4) * 4, '=');
+  return JSON.parse(Buffer.from(normalized, 'base64').toString('utf8'));
+}
+
+function safeUrlSummary(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    const parts = (url.pathname || '').split('/').filter(Boolean);
+    const shortPath = parts.length ? `/${parts[0]}/...` : '/';
+    return `host="${url.host}" path="${shortPath}"`;
+  } catch (_) {
+    return 'host="<invalid>" path="<invalid>"';
+  }
+}
+
+function sanitizeFilename(name, fallback) {
+  const base = (name || '').trim().replace(/^.*[\\/]/, '');
+  const cleaned = base.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/_+/g, '_');
+  return cleaned || fallback;
+}
+
+function formatAxiosError(err) {
+  if (!err) return 'Unknown error';
+  if (err.response) {
+    const status = err.response.status;
+    const statusText = err.response.statusText || '';
+    let body = err.response.data;
+    if (Buffer.isBuffer(body)) body = body.toString('utf8');
+    if (typeof body === 'object') {
+      try {
+        body = JSON.stringify(body);
+      } catch (_) {
+        body = String(body);
+      }
+    }
+    return `HTTP ${status} ${statusText} - ${body}`;
+  }
+  return err.message ? err.message : String(err);
+}
+
+async function readStreamSnippet(stream, maxBytes = 1600) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of stream) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    chunks.push(buffer);
+    total += buffer.length;
+    if (total >= maxBytes) break;
+  }
+  return Buffer.concat(chunks).slice(0, maxBytes).toString('utf8');
+}
+
+module.exports = {
+  base64UrlDecodeToJson,
+  ensureAbs,
+  formatAxiosError,
+  normalizeBaseUrl,
+  parsePositiveInt,
+  readStreamSnippet,
+  safeUrlSummary,
+  sanitizeFilename,
+  sleep
+};
+
+
+/***/ }),
+
+/***/ 9350:
+/***/ ((module) => {
+
+async function pollBuildUntilReady({
+  buildId,
+  getBuild,
+  sleep,
+  timeoutMs,
+  pollIntervalMs,
+  now = Date.now,
+  onPoll = () => {}
+}) {
+  const start = now();
+
+  while (now() - start < timeoutMs) {
+    const build = await getBuild(buildId);
+    if (!build || typeof build !== 'object') {
+      throw new Error(`Unexpected build payload: ${JSON.stringify(build)}`);
+    }
+
+    onPoll(build);
+
+    if (build.protectedUrl) return build;
+    if (build.state === 'FAILED' || build.state === 'ERROR') {
+      throw new Error(`zShield build failed: ${JSON.stringify(build)}`);
+    }
+
+    await sleep(pollIntervalMs);
+  }
+
+  throw new Error(`Timed out waiting for protected artifact after ${Math.round(timeoutMs / 60000)} minutes.`);
+}
+
+module.exports = {
+  pollBuildUntilReady
+};
+
+
+/***/ }),
+
+/***/ 4466:
+/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
+
+const fs = __nccwpck_require__(9896);
+
+const DEFAULT_PROTECTION_REQUEST = {
+  description: 'CI zShield Pro protection',
+  signatureVerification: false,
+  staticDexEncryption: true,
+  resourceEncryption: true,
+  metadataEncryption: true,
+  codeObfuscation: false,
+  runtimeProtection: true,
+  autoScanBuild: true
+};
+
+function parseProtectionJson(source, jsonText) {
+  try {
+    return JSON.parse(jsonText);
+  } catch (error) {
+    throw new Error(`Invalid JSON in ${source}: ${error.message}`);
+  }
+}
+
+function buildProtectionRequest(config, teamId, groupId, options = {}) {
+  const fsModule = options.fs || fs;
+
+  let request;
+  if (config.protectionJsonFile) {
+    request = parseProtectionJson(
+      `app_protection_request_file (${config.protectionJsonFile})`,
+      fsModule.readFileSync(config.protectionJsonFile, 'utf8')
+    );
+  } else if (config.protectionJsonInline) {
+    request = parseProtectionJson('app_protection_request', config.protectionJsonInline);
+  } else {
+    request = { ...DEFAULT_PROTECTION_REQUEST };
+  }
+
+  return {
+    ...request,
+    teamId,
+    groupId
+  };
+}
+
+module.exports = {
+  DEFAULT_PROTECTION_REQUEST,
+  buildProtectionRequest
+};
+
+
+/***/ }),
+
+/***/ 8103:
+/***/ ((module) => {
+
+function resolveTeamId(teams, name) {
+  const team = teams.find((entry) => entry.name === name);
+  if (!team) {
+    throw new Error(`Team "${name}" not found. Available teams: ${teams.map((entry) => entry.name).join(', ')}`);
+  }
+  return team.id;
+}
+
+function resolveGroupSelection(groups, name, teamId) {
+  const matches = groups.filter((group) => group.name === name);
+  if (matches.length === 0) {
+    throw new Error(`Group "${name}" not found. Visible groups: ${groups.map((group) => group.name).join(', ')}`);
+  }
+
+  const teamScoped = matches.filter((group) => group.team && group.team.id === teamId);
+  if (teamScoped.length === 1) {
+    return {
+      id: teamScoped[0].id,
+      scope: 'team'
+    };
+  }
+  if (teamScoped.length > 1) {
+    throw new Error(`Group "${name}" is ambiguous within team ${teamId}.`);
+  }
+
+  const global = matches.filter((group) => !group.team);
+  if (global.length === 1) {
+    return {
+      id: global[0].id,
+      scope: 'global'
+    };
+  }
+  if (global.length > 1) {
+    throw new Error(`Multiple global groups named "${name}" found.`);
+  }
+
+  throw new Error(`Group "${name}" exists but is not accessible for team ${teamId}.`);
+}
+
+module.exports = {
+  resolveGroupSelection,
+  resolveTeamId
+};
+
+
+/***/ }),
+
+/***/ 7968:
+/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
+
+const { finalizeResolvedApp } = __nccwpck_require__(3035);
+const { pollBuildUntilReady } = __nccwpck_require__(9350);
+const { buildProtectionRequest } = __nccwpck_require__(4466);
+const { resolveGroupSelection, resolveTeamId } = __nccwpck_require__(8103);
+
+function createWorkflowRunner({ core, api, resolveAppFile, downloadArtifact, sleep }) {
+  return {
+    async run(config) {
+      core.debug(`Base URL: ${config.baseUrl}`);
+      core.debug(`app pattern: ${config.appFilePattern}`);
+      core.debug(`team: ${config.teamName}`);
+      core.debug(`group: ${config.groupName}`);
+
+      const appFile = await resolveAppFile(config.appFilePattern);
+      const resolvedConfig = finalizeResolvedApp(config, appFile);
+
+      const teams = await api.getTeams();
+      const teamId = resolveTeamId(teams, resolvedConfig.teamName);
+      core.info(`Resolved team "${resolvedConfig.teamName}" -> ${teamId}`);
+
+      const groups = await api.getGroups();
+      const group = resolveGroupSelection(groups, resolvedConfig.groupName, teamId);
+      core.info(`Resolved ${group.scope}-scoped group "${resolvedConfig.groupName}" -> ${group.id}`);
+
+      const protectionRequest = buildProtectionRequest(resolvedConfig, teamId, group.id);
+
+      const certificateToSend = protectionRequest.signatureVerification && resolvedConfig.certificateFile
+        ? resolvedConfig.certificateFile
+        : null;
+
+      if (resolvedConfig.certificateFile && !protectionRequest.signatureVerification) {
+        core.info('certificate_file provided but signatureVerification not enabled in protection settings; certificate will be ignored');
+      }
+
+      core.info(`Submitting protection job for ${resolvedConfig.appFile}`);
+      const submitResponse = await api.submitProtect(
+        resolvedConfig.appFile,
+        protectionRequest,
+        certificateToSend
+      );
+
+      if (!submitResponse.buildId) {
+        throw new Error(`Protect response missing buildId: ${JSON.stringify(submitResponse)}`);
+      }
+
+      const buildId = String(submitResponse.buildId);
+      core.setOutput('build_id', buildId);
+
+      await pollBuildUntilReady({
+        buildId,
+        getBuild: api.getBuild,
+        sleep,
+        timeoutMs: resolvedConfig.timeoutMs,
+        pollIntervalMs: resolvedConfig.pollIntervalMs,
+        onPoll(build) {
+          core.info(`${new Date().toISOString()} - state=${build.state} protectedUrl=${build.protectedUrl ? 'present' : 'null'}`);
+        }
+      });
+
+      const link = await api.getProtectedLink(buildId);
+      core.info(`Protected artifact name: "${link.name || ''}"`);
+      core.info(`Protected artifact signed URL: ${(__nccwpck_require__(4996).safeUrlSummary)(link.url)}`);
+
+      core.setSecret(link.url);
+      core.setOutput('protected_url', link.url);
+
+      const protectedFile = await downloadArtifact({
+        signedUrl: link.url,
+        inputFile: resolvedConfig.appFile,
+        serverName: link.name,
+        outputFile: resolvedConfig.outputFile,
+        artifact: resolvedConfig.artifact
+      });
+
+      core.setOutput('protected_file', protectedFile);
+      core.info('zShield Pro Action Finished');
+    }
+  };
+}
+
+module.exports = {
+  createWorkflowRunner
+};
+
+
+/***/ }),
+
 /***/ 8422:
 /***/ ((module) => {
 
@@ -44441,7 +45206,6 @@ module.exports = /*#__PURE__*/JSON.parse('{"application/1d-interleaved-parityfec
 /******/ 	
 /************************************************************************/
 var __webpack_exports__ = {};
-// src/action.js
 const axios = __nccwpck_require__(7269);
 const core = __nccwpck_require__(7484);
 const fs = __nccwpck_require__(9896);
@@ -44449,399 +45213,91 @@ const glob = __nccwpck_require__(1363);
 const path = __nccwpck_require__(6928);
 const action_FormData = __nccwpck_require__(6454);
 
-/* =========================
- * Inputs
- * ========================= */
-const consoleUrl = core.getInput('console_url', { required: true });
-const clientId = core.getInput('client_id', { required: true });
-const clientSecret = core.getInput('client_secret', { required: true });
-const appFilePattern = core.getInput('app_file', { required: true });
+const { createApiClient } = __nccwpck_require__(9729);
+const { createAuthManager } = __nccwpck_require__(6495);
+const { normalizeInputs, readActionInputs } = __nccwpck_require__(3035);
+const { createDownloader } = __nccwpck_require__(7874);
+const { createRuntimeFileResolver } = __nccwpck_require__(7918);
+const {
+  formatAxiosError,
+  readStreamSnippet,
+  safeUrlSummary,
+  sleep
+} = __nccwpck_require__(4996);
+const { createWorkflowRunner } = __nccwpck_require__(7968);
 
-// Default to Default/Default Group unless explicitly overridden
-const teamName = core.getInput('team_name', { required: false }) || 'Default';
-const groupName = core.getInput('group_name', { required: false }) || 'Default Group';
-
-// Optional direct ID overrides (skip lookups; useful for CI stability)
-const teamIdOverride = core.getInput('team_id', { required: false });
-const groupIdOverride = core.getInput('group_id', { required: false });
-
-const protectionJsonInline = core.getInput('app_protection_request', { required: false });
-const protectionJsonFile = core.getInput('app_protection_request_file', { required: false });
-
-const timeoutMinutes = parseInt(core.getInput('timeout_minutes') || '60', 10);
-const pollIntervalSeconds = parseInt(core.getInput('poll_interval_seconds') || '15', 10);
-const outputFileInput = core.getInput('output_file', { required: false });
-
-/* =========================
- * Base URL normalization
- * ========================= */
-let baseUrl = consoleUrl;
-if (!/^https?:\/\//i.test(baseUrl)) {
-  throw new Error(`console_url must include scheme (https://...). Got: ${baseUrl}`);
-}
-if (baseUrl.endsWith('/')) baseUrl = baseUrl.slice(0, -1);
-
-/* =========================
- * Constants
- * ========================= */
-const STATUS_POLL_TIME = pollIntervalSeconds * 1000;
-const MAX_POLL_TIME = timeoutMinutes * 60 * 1000;
-const MAX_FILES = 5;
-
-let loginResponse;
-
-/* =========================
- * Small helpers
- * ========================= */
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
-function ensureAbs(p) {
-  if (!p) return p;
-  if (path.isAbsolute(p)) return p;
-  const ws = process.env.GITHUB_WORKSPACE || process.cwd();
-  return path.join(ws, p);
-}
-
-function base64UrlDecodeToJson(b64url) {
-  const normalized = b64url.replace(/-/g, '+').replace(/_/g, '/')
-    .padEnd(Math.ceil(b64url.length / 4) * 4, '=');
-  return JSON.parse(Buffer.from(normalized, 'base64').toString('utf8'));
-}
-
-function safeUrlSummary(rawUrl) {
-  try {
-    const u = new URL(rawUrl);
-    const parts = (u.pathname || '').split('/').filter(Boolean);
-    const shortPath = parts.length ? `/${parts[0]}/...` : '/';
-    return `host="${u.host}" path="${shortPath}"`;
-  } catch (_) {
-    return 'host="<invalid>" path="<invalid>"';
-  }
-}
-
-function sanitizeFilename(name, fallback) {
-  const base = (name || '').trim().replace(/^.*[\\/]/, '');
-  const cleaned = base.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/_+/g, '_');
-  return cleaned || fallback;
-}
-
-function formatAxiosError(err) {
-  if (!err) return 'Unknown error';
-  if (err.response) {
-    const status = err.response.status;
-    const statusText = err.response.statusText || '';
-    let body = err.response.data;
-    if (Buffer.isBuffer(body)) body = body.toString('utf8');
-    if (typeof body === 'object') {
-      try { body = JSON.stringify(body); } catch (_) {}
-    }
-    return `HTTP ${status} ${statusText} - ${body}`;
-  }
-  return err.message ? err.message : String(err);
-}
-
-async function readStreamSnippet(stream, maxBytes = 1600) {
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of stream) {
-    const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    chunks.push(b);
-    total += b.length;
-    if (total >= maxBytes) break;
-  }
-  return Buffer.concat(chunks).slice(0, maxBytes).toString('utf8');
-}
-
-/* =========================
- * Auth (token cached until exp)
- * ========================= */
-async function loginHttpRequest() {
-  core.setSecret(clientSecret);
-
-  if (loginResponse?.accessToken) {
-    try {
-      const parts = loginResponse.accessToken.split('.');
-      if (parts.length >= 2) {
-        const claims = base64UrlDecodeToJson(parts[1]);
-        if (Date.now() < claims.exp * 1000) return loginResponse;
-      }
-    } catch (_) {
-      // ignore and re-login
-    }
-  }
-
-  const url = `${baseUrl}/api/auth/v1/api_keys/login`;
-  const resp = await axios.post(
-    url,
-    { clientId, secret: clientSecret },
-    { headers: { 'Content-Type': 'application/json' } }
-  );
-
-  loginResponse = resp.data;
-  if (!loginResponse?.accessToken) {
-    throw new Error(`Login response missing accessToken: ${JSON.stringify(resp.data)}`);
-  }
-
-  core.setSecret(loginResponse.accessToken);
-  core.info('Authentication successful');
-  return loginResponse;
-}
-
-/* =========================
- * Files
- * ========================= */
-async function getMatchingFiles(pattern) {
-  const files = await glob.glob(pattern);
-  if (files.length === 0) throw new Error(`No files found matching pattern: ${pattern}`);
-  if (files.length > MAX_FILES) {
-    throw new Error(`Pattern matched ${files.length} files, exceeds max ${MAX_FILES}. Narrow the pattern.`);
-  }
-  return files;
-}
-
-/* =========================
- * Team / Group resolution
- * ========================= */
-async function getTeams() {
-  const auth = await loginHttpRequest();
-  const resp = await axios.get(`${baseUrl}/api/auth/public/v1/teams`, {
-    headers: { Authorization: `Bearer ${auth.accessToken}` }
-  });
-  return resp.data.content;
-}
-
-async function resolveTeamId(name) {
-  const teams = await getTeams();
-  const t = teams.find((x) => x.name === name);
-  if (!t) throw new Error(`Team "${name}" not found. Available teams: ${teams.map(x => x.name).join(', ')}`);
-  core.info(`Resolved team "${name}" -> ${t.id}`);
-  return t.id;
-}
-
-async function getGroups() {
-  const auth = await loginHttpRequest();
-  const resp = await axios.get(`${baseUrl}/api/mtd-policy/public/v1/groups`, {
-    headers: { Authorization: `Bearer ${auth.accessToken}` }
-  });
-  return resp.data;
-}
-
-async function resolveGroupId(name, teamId) {
-  const groups = await getGroups();
-  const matches = groups.filter((g) => g.name === name);
-  if (matches.length === 0) {
-    throw new Error(`Group "${name}" not found. Visible groups: ${groups.map(g => g.name).join(', ')}`);
-  }
-
-  const teamScoped = matches.filter((g) => g.team?.id === teamId);
-  if (teamScoped.length === 1) {
-    core.info(`Resolved team-scoped group "${name}" -> ${teamScoped[0].id}`);
-    return teamScoped[0].id;
-  }
-  if (teamScoped.length > 1) throw new Error(`Group "${name}" is ambiguous within team ${teamId}.`);
-
-  const global = matches.filter((g) => !g.team);
-  if (global.length === 1) {
-    core.info(`Resolved global group "${name}" -> ${global[0].id}`);
-    return global[0].id;
-  }
-  if (global.length > 1) throw new Error(`Multiple global groups named "${name}" found.`);
-
-  throw new Error(`Group "${name}" exists but is not accessible for team ${teamId}.`);
-}
-
-/* =========================
- * Protection request
- * ========================= */
-function buildProtectionRequest(teamId, groupId) {
-  let req;
-  if (protectionJsonFile) {
-    req = JSON.parse(fs.readFileSync(ensureAbs(protectionJsonFile), 'utf8'));
-  } else if (protectionJsonInline) {
-    req = JSON.parse(protectionJsonInline);
-  } else {
-    req = {
-      description: 'CI zShield Pro protection',
-      signatureVerification: false,
-      staticDexEncryption: true,
-      resourceEncryption: true,
-      metadataEncryption: true,
-      codeObfuscation: false,
-      runtimeProtection: true,
-      autoScanBuild: true
-    };
-  }
-
-  req.teamId = teamId;
-  req.groupId = groupId;
-  return req;
-}
-
-/* =========================
- * Protect + Poll
- * ========================= */
-async function submitProtect(filePath, protectionRequest) {
-  const auth = await loginHttpRequest();
-
-  const form = new action_FormData();
-  form.append('file', fs.createReadStream(filePath));
-  form.append('appProtectionRequest', JSON.stringify(protectionRequest), { contentType: 'application/json' });
-
-  const resp = await axios.post(`${baseUrl}/api/zapp/public/v1/builds/protect`, form, {
-    headers: { ...form.getHeaders(), Authorization: `Bearer ${auth.accessToken}` },
-    maxBodyLength: Infinity,
-    maxContentLength: Infinity
+function createRuntime() {
+  const auth = createAuthManager({
+    http: axios,
+    baseUrl: null,
+    clientId: null,
+    clientSecret: null,
+    core
   });
 
-  return resp.data;
+  const runtime = {
+    core,
+    glob,
+    fs,
+    path,
+    http: axios,
+    createFormData: () => new action_FormData(),
+    sleep,
+    readStreamSnippet,
+    safeUrlSummary
+  };
+
+  return { runtime, auth };
 }
 
-async function getBuild(buildId) {
-  const auth = await loginHttpRequest();
-  const resp = await axios.get(`${baseUrl}/api/zapp/public/v1/builds/${buildId}`, {
-    headers: { Authorization: `Bearer ${auth.accessToken}` }
-  });
-  return resp.data;
-}
-
-async function pollUntilReady(buildId) {
-  const start = Date.now();
-  while (Date.now() - start < MAX_POLL_TIME) {
-    const b = await getBuild(buildId);
-    core.info(`${new Date().toISOString()} - state=${b.state} protectedUrl=${b.protectedUrl ? 'present' : 'null'}`);
-
-    if (b.protectedUrl) return b;
-    if (b.state === 'FAILED' || b.state === 'ERROR') throw new Error(`zShield build failed: ${JSON.stringify(b)}`);
-
-    await sleep(STATUS_POLL_TIME);
-  }
-  throw new Error(`Timed out waiting for protected artifact after ${timeoutMinutes} minutes.`);
-}
-
-/* =========================
- * Signed URL + Download
- * ========================= */
-async function getProtectedLink(buildId) {
-  const auth = await loginHttpRequest();
-  const url = `${baseUrl}/api/zapp/public/v1/builds/${buildId}/protected`;
-
-  const resp = await axios.get(url, {
-    headers: { Authorization: `Bearer ${auth.accessToken}`, Accept: 'application/json' }
-  });
-
-  if (!resp.data?.url) throw new Error(`Unexpected /protected response: ${JSON.stringify(resp.data)}`);
-  return resp.data; // { name, url }
-}
-
-async function downloadFromSignedUrl(signedUrl, inputFile, serverName) {
-  const baseName = path.basename(inputFile, path.extname(inputFile));
-  const fallback = `${baseName}_zshield_protected.apk`;
-  const outPath = outputFileInput
-    ? sanitizeFilename(outputFileInput, fallback)
-    : sanitizeFilename(serverName, fallback);
-
-  core.info(`Downloading protected artifact to ${outPath}...`);
-  core.info(`Signed URL (sanitized): ${safeUrlSummary(signedUrl)}`);
-
-  const resp = await axios.get(signedUrl, {
-    responseType: 'stream',
-    maxRedirects: 10,
-    proxy: false,
-    headers: { Accept: '*/*' },
-    validateStatus: () => true
-  });
-
-  const ct = String(resp.headers?.['content-type'] || '');
-  const cl = String(resp.headers?.['content-length'] || '');
-  const finalUrl = resp.request?.res?.responseUrl || signedUrl;
-
-  core.info(`Download response: status=${resp.status} content-type="${ct}" content-length="${cl}"`);
-  core.info(`Final URL (sanitized): ${safeUrlSummary(finalUrl)}`);
-
-  if (resp.status < 200 || resp.status >= 300) {
-    const snippet = await readStreamSnippet(resp.data);
-    throw new Error(`Signed URL download failed HTTP ${resp.status}. Body starts:\n${snippet}`);
-  }
-
-  if (ct.includes('text/html') || ct.includes('application/xml') || ct.includes('text/xml')) {
-    const snippet = await readStreamSnippet(resp.data);
-    throw new Error(`Signed URL returned ${ct}, not APK. Body starts:\n${snippet}`);
-  }
-
-  await new Promise((resolve, reject) => {
-    const writer = fs.createWriteStream(outPath);
-    resp.data.pipe(writer);
-    writer.on('finish', resolve);
-    writer.on('error', reject);
-  });
-
-  const stats = fs.statSync(outPath);
-  core.info(`Download complete: ${outPath} (${stats.size} bytes)`);
-
-  const fd = fs.openSync(outPath, 'r');
-  const magic = Buffer.alloc(2);
-  fs.readSync(fd, magic, 0, 2, 0);
-  fs.closeSync(fd);
-
-  if (!(magic[0] === 0x50 && magic[1] === 0x4B)) {
-    const head = fs.readFileSync(outPath).slice(0, 800).toString('utf8');
-    throw new Error(`Downloaded file is not ZIP/APK (missing PK). First bytes:\n${head}`);
-  }
-  if (stats.size < 10000) {
-    const head = fs.readFileSync(outPath).slice(0, 1200).toString('utf8');
-    throw new Error(`Downloaded file is unexpectedly small (${stats.size} bytes). First bytes:\n${head}`);
-  }
-
-  return outPath;
-}
-
-/* =========================
- * Main
- * ========================= */
 async function run() {
-  core.debug(`Base URL: ${baseUrl}`);
-  core.debug(`app pattern: ${appFilePattern}`);
-  core.debug(`team_name: ${teamName}`);
-  core.debug(`group_name: ${groupName}`);
-  if (teamIdOverride) core.debug(`team_id override present`);
-  if (groupIdOverride) core.debug(`group_id override present`);
+  const rawInputs = readActionInputs(core);
+  const config = normalizeInputs(rawInputs, {
+    workspace: process.env.GITHUB_WORKSPACE,
+    cwd: process.cwd(),
+    pathModule: path
+  });
 
-  const files = await getMatchingFiles(appFilePattern);
-  if (files.length !== 1) {
-    throw new Error(`app_file must resolve to exactly 1 file for zShield Pro. Matched: ${files.join(', ')}`);
-  }
-  const file = files[0];
+  const { runtime, auth } = createRuntime();
+  auth.configure({
+    baseUrl: config.baseUrl,
+    clientId: config.clientId,
+    clientSecret: config.clientSecret
+  });
 
-  // Default behavior: Default team + Default Group unless team/group are provided.
-  const teamId = teamIdOverride ? teamIdOverride : await resolveTeamId(teamName);
-  const groupId = groupIdOverride ? groupIdOverride : await resolveGroupId(groupName, teamId);
+  const api = createApiClient({
+    http: runtime.http,
+    auth,
+    baseUrl: config.baseUrl,
+    core,
+    fs,
+    path,
+    createFormData: runtime.createFormData
+  });
 
-  core.info(`Submitting protection job for ${file}`);
-  core.info(`Using team="${teamName}" group="${groupName}"`);
+  const resolveAppFile = createRuntimeFileResolver({
+    glob: runtime.glob,
+    maxFiles: config.maxMatchedFiles
+  });
 
-  const protectionRequest = buildProtectionRequest(teamId, groupId);
-  const submitResp = await submitProtect(file, protectionRequest);
+  const downloadArtifact = createDownloader({
+    http: runtime.http,
+    fs,
+    path,
+    core,
+    readStreamSnippet,
+    safeUrlSummary
+  });
 
-  const buildId = submitResp.buildId;
-  if (!buildId) throw new Error(`Protect response missing buildId: ${JSON.stringify(submitResp)}`);
-  core.setOutput('build_id', String(buildId));
+  const runner = createWorkflowRunner({
+    core,
+    api,
+    resolveAppFile,
+    downloadArtifact,
+    sleep: runtime.sleep
+  });
 
-  await pollUntilReady(buildId);
-
-  const link = await getProtectedLink(buildId);
-  core.info(`Protected artifact name: "${link.name || ''}"`);
-  core.info(`Protected artifact signed URL: ${safeUrlSummary(link.url)}`);
-
-  // NOTE: signed URL includes temporary signature; never print it.
-  core.setSecret(link.url);
-  core.setOutput('protected_url', link.url);
-
-  const protectedPath = await downloadFromSignedUrl(link.url, file, link.name);
-  core.setOutput('protected_file', protectedPath);
-
-  core.info('zShield Pro Action Finished');
+  await runner.run(config);
 }
 
 run().catch((err) => core.setFailed(formatAxiosError(err)));
