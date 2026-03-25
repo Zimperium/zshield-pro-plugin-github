@@ -2,6 +2,12 @@
 
 GitHub Action for protecting mobile application binaries with Zimperium zShield Pro and downloading the protected output into the current workflow workspace.
 
+Repository slug for remote usage:
+
+```yaml
+uses: Zimperium/zshield-pro-plugin-github@v0.1.0
+```
+
 ## What The Action Does
 
 The action performs this sequence:
@@ -92,6 +98,32 @@ When `signatureVerification` is `false`, `certificate_file` is ignored.
 | `protected_file` | Local filename of the downloaded protected artifact. |
 | `protected_url` | Signed download URL. This is treated as a secret output and must not be logged raw. |
 
+## Publishing Privately
+
+This action is intended to work as a private GitHub Action repository. To publish and consume it privately:
+
+1. Commit `action.yml`, source files, and built `dist/index.js`.
+2. Push the repository to GitHub as a private repository.
+3. Create and push a version tag such as `v0.1.0`.
+4. In the action repository, open `Settings` -> `Actions` -> `General`.
+5. Under access settings, allow this private repository to be used by other repositories in the same organization.
+6. In each consuming repository, ensure Actions policy allows private actions from your organization.
+
+Use a tag or commit SHA in consuming workflows. Do not depend on a branch name for production use.
+
+Example:
+
+```yaml
+- uses: Zimperium/zshield-pro-plugin-github@v0.1.0
+```
+
+If you are testing the action from this same repository, use the local path instead:
+
+```yaml
+- uses: actions/checkout@v4
+- uses: ./
+```
+
 ## Android Example
 
 ```yaml
@@ -103,7 +135,7 @@ jobs:
 
       - name: Protect Android app
         id: zshield
-        uses: zimperium/zshield-pro-action@v0.1.0
+        uses: Zimperium/zshield-pro-plugin-github@v0.1.0
         with:
           console_url: https://ziap.zimperium.com
           client_id: ${{ vars.Z_CLIENT_ID }}
@@ -131,7 +163,7 @@ jobs:
 
       - name: Protect iOS app
         id: zshield
-        uses: zimperium/zshield-pro-action@v0.1.0
+        uses: Zimperium/zshield-pro-plugin-github@v0.1.0
         with:
           console_url: https://ziap.zimperium.com
           client_id: ${{ vars.Z_CLIENT_ID }}
@@ -160,6 +192,7 @@ jobs:
 - The action sanitizes logged signed URLs to avoid leaking the temporary signature.
 - Download validation checks for obvious HTML/XML error responses, minimum size, and ZIP magic for `.apk`, `.aab`, and `.ipa`.
 - The downloaded output filename is derived from `output_file`, then the server-provided name, then the original input filename.
+- Remote consumers must reference `Zimperium/zshield-pro-plugin-github@<tag-or-sha>`, not `zimperium/zshield-pro-action`.
 
 ## Contributor Workflow
 
