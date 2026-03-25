@@ -1,180 +1,79 @@
 # zshield-pro-plugin-github
 
-GitHub Action to protect mobile application binaries using **Zimperium zShield Pro**.
+GitHub Action for protecting mobile application binaries with Zimperium zShield Pro and downloading the protected output into the current workflow workspace.
 
-zShield Pro is part of the [Zimperium MAPS](https://www.zimperium.com/mobile-app-protection/) Suite. The suite provides mobile app teams with centralized threat visibility and comprehensive in-app protection from development through runtime. It combines both inside-out and outside-in security approaches to help organizations build compliant, secure, and resilient mobile apps.
+Repository slug for remote usage:
 
-Using this action to integrate zShield Pro into CI/CD pipelines allows mobile application development teams to harden application binaries and embed runtime protection automatically as part of their build process.
+```yaml
+uses: Zimperium/zshield-pro-plugin-github@v0.1.0
+```
 
----
+## What The Action Does
 
-## Pre-requisites
+The action performs this sequence:
 
-A Zimperium Console account with a **zShield Pro (MAPS)** license is required.
+1. Authenticates with the Zimperium console using an API client ID and secret.
+2. Resolves the requested `team_name`.
+3. Resolves the requested `group_name`, preferring a team-scoped group over a global group with the same name.
+4. Uploads the application binary and protection request.
+5. Polls the build until a protected artifact is ready.
+6. Fetches the protected signed download URL.
+7. Downloads the protected artifact and validates that it looks like a real archive.
 
-In your console, navigate to **Account Management → Authorizations** and generate a new API key with permissions required for zShield Pro protection operations.
+## Supported Artifact Types
 
-The following permissions are required:
+The action currently supports exactly these input artifact types:
+
+- `.apk`
+- `.aab`
+- `.ipa`
+
+Unsupported file types fail before upload with a deterministic error.
+
+The action requires `app_file` to resolve to exactly one file.
+
+## Required Permissions
+
+Generate an API key in the Zimperium console under Account Management -> Authorizations with permissions needed for zShield Pro protection operations.
+
+Minimum permissions:
 
 - App Protections - View
 - App Protections - Manage
 
+These credentials provide:
 
-The generated credentials will provide:
+- `client_id`
+- `client_secret`
 
-- Client ID  
-- Client Secret  
+## Inputs
 
-These are required for authenticating API calls from GitHub Actions.
+| Input | Required | Description |
+| --- | --- | --- |
+| `console_url` | Yes | Full Zimperium tenant base URL such as `https://ziap.zimperium.com`. |
+| `client_id` | Yes | Zimperium API client ID. |
+| `client_secret` | Yes | Zimperium API client secret. |
+| `app_file` | Yes | Path or glob for the mobile binary. Must resolve to exactly one `.apk`, `.aab`, or `.ipa` file. |
+| `team_name` | Yes | Team name to resolve before protection. |
+| `group_name` | Yes | Policy group name. Team-scoped groups take precedence over global groups. |
+| `app_protection_request` | No | Inline JSON protection payload. |
+| `app_protection_request_file` | No | Path to a JSON file containing the protection payload. |
+| `certificate_file` | No | Path to a `.der` certificate file. Used only when `signatureVerification` is enabled in the selected protection request. |
+| `timeout_minutes` | No | Maximum wait time for build completion. Default: `60`. |
+| `poll_interval_seconds` | No | Poll interval while waiting for build completion. Default: `15`. |
+| `output_file` | No | Output filename for the downloaded protected artifact. Only the filename is used; path segments are ignored. |
 
----
+## Protection Request Precedence
 
-## Build
+Protection settings are resolved in this order:
 
-This project is implemented as a standard GitHub Action.
+1. `app_protection_request_file`
+2. `app_protection_request`
+3. Built-in default request
 
-No local build is required to consume the action from GitHub Marketplace.
+This preserves the current runtime behavior of the action.
 
-For contributors, the action can be tested locally using standard Node.js tooling or GitHub Action runners.
-
----
-
-## Installation
-
-The easiest way to use this action is directly from the GitHub Marketplace.
-
-Example:
-
-```yaml
-- uses: zimperium/zshield-pro-action@v0.1.0
-```
-
-No manual installation steps are required.
-
----
-
-## Configuration
-
-### Global Configuration
-
-Configuration is performed using GitHub Actions inputs and GitHub Secrets / Variables.
-
-It is recommended to configure credentials at the repository or organization level using:
-
-Repository → Settings → Secrets and Variables → Actions
-
----
-
-### Zimperium Server URL Endpoint
-
-Root URL of your Zimperium console.
-
-Examples:
-
-```
-https://ziap.zimperium.com
-https://zc202.zimperium.com
-```
-
-Provided as:
-
-```yaml
-console_url: https://ziap.zimperium.com
-```
-
----
-
-### Client ID
-
-From the **Authorizations** section when generating your API key.
-
-Provided as a GitHub Variable:
-
-```yaml
-client_id: ${{ vars.Z_CLIENT_ID }}
-```
-
----
-
-### Client Secret
-
-From the **Authorizations** section when generating your API key.
-
-Provided as a GitHub Secret:
-
-```yaml
-client_secret: ${{ secrets.Z_CLIENT_SECRET }}
-```
-
----
-
-### Per-workflow Configuration
-
-In your workflow YAML, add a step using the zShield Pro action:
-
-```yaml
-- name: Protect App with zShield Pro
-  uses: zimperium/zshield-pro-action@v0.1.0
-  timeout-minutes: 60
-  with:
-    console_url: https://ziap.zimperium.com
-    client_id: ${{ vars.Z_CLIENT_ID }}
-    client_secret: ${{ secrets.Z_CLIENT_SECRET }}
-    app_file: ./app-release.apk
-    team_name: Apps
-    group_name: Default Group
-```
-
----
-
-### App File
-
-Path to the mobile application binary to be protected.
-
-Supported formats:
-
-- Android: APK, AAB  
-- iOS: xcarchive  
-
-Only a single file is processed per action execution.
-
----
-
-### Team Name
-
-Team to associate the application with.
-
-If no team name is provided or the team cannot be found, the application is assigned to the **Default** team.
-
-**Note:**  
-Changing team assignment requires additional API permissions:
-
-- Common - Teams - Manage  
-- zShield Apps - Manage  
-
----
-
-### Group Name
-
-Policy group to use for protection.
-
-Resolution order:
-
-1. Team-scoped group
-2. Global group
-
-If no matching group is found, the action fails with an error.
-
----
-
-## Protection Policy
-
-If no policy override is supplied, the action applies a CI-safe default protection policy that enables:
-
-- Code hardening
-- Encryption
-- Runtime protection (zDefend embedded)
-- Auto scan after protection
+Default request:
 
 ```json
 {
@@ -189,155 +88,124 @@ If no policy override is supplied, the action applies a CI-safe default protecti
 }
 ```
 
----
-
-### Inline Policy Override (Recommended for Demos)
-
-You may override the default policy inline using `app_protection_request`:
-
-```yaml
-- name: Protect with zShield Pro
-  uses: zimperium/zshield-pro-action@v0.1.0
-  with:
-    console_url: https://zc202.zimperium.com
-    client_id: ${{ vars.Z_CLIENT_ID }}
-    client_secret: ${{ secrets.Z_CLIENT_SECRET }}
-    app_file: app-release.apk
-    team_name: Apps
-    group_name: Default Group
-    app_protection_request: |
-      {
-        "description": "Demo CI policy",
-        "runtimeProtection": true,
-        "autoScanBuild": true
-      }
-```
-
-Inline JSON is ideal for demos and quick experimentation.
-
----
-
-### File-Based Policy Override (Recommended for Production)
-
-For larger or platform-specific policies, use a file:
-
-```yaml
-- name: Protect with zShield Pro
-  uses: zimperium/zshield-pro-action@v0.1.0
-  with:
-    console_url: https://zc202.zimperium.com
-    client_id: ${{ vars.Z_CLIENT_ID }}
-    client_secret: ${{ secrets.Z_CLIENT_SECRET }}
-    app_file: app-release.apk
-    team_name: Apps
-    group_name: Default Group
-    app_protection_request_file: .github/zshield-policy.json
-```
-
-This approach is recommended for production pipelines and complex configurations.
-
----
-
-### Policy Precedence
-
-1. Inline policy  
-2. File policy  
-3. Built-in default policy  
-
----
+When `signatureVerification` is `false`, `certificate_file` is ignored.
 
 ## Outputs
 
 | Output | Description |
-|------|------------|
-| `build_id` | zShield Pro build identifier |
-| `protected_file` | Path to the protected application binary |
+| --- | --- |
+| `build_id` | zShield Pro build identifier. |
+| `protected_file` | Local filename of the downloaded protected artifact. |
+| `protected_url` | Signed download URL. This is treated as a secret output and must not be logged raw. |
 
-Example usage:
+## Publishing Privately
 
-```yaml
-- name: Upload protected app
-  uses: actions/upload-artifact@v4
-  with:
-    name: protected-app
-    path: ${{ steps.zshield.outputs.protected_file }}
-```
+This action is intended to work as a private GitHub Action repository. To publish and consume it privately:
 
----
+1. Commit `action.yml`, source files, and built `dist/index.js`.
+2. Push the repository to GitHub as a private repository.
+3. Create and push a version tag such as `v0.1.0`.
+4. In the action repository, open `Settings` -> `Actions` -> `General`.
+5. Under access settings, allow this private repository to be used by other repositories in the same organization.
+6. In each consuming repository, ensure Actions policy allows private actions from your organization.
 
-## Runtime Protection
+Use a tag or commit SHA in consuming workflows. Do not depend on a branch name for production use.
 
-zShield Pro embeds **zDefend runtime protection** into the protected binary.
-
-This means the output application:
-
-- Detects rooted or compromised devices
-- Detects tampering and hooking
-- Enforces runtime security policies
-- Sends telemetry to zConsole
-
-The protected binary can be installed directly for runtime demos or production testing.
-
----
-
-## Using with zScan
-
-The protected output can be uploaded to zScan for verification:
+Example:
 
 ```yaml
-- name: Run Zimperium zScan
-    uses: zimperium/zscanmarketplace@v1.4
-    timeout-minutes: 60
-    with:
-        console_url: https://zc202.zimperium.com
-        client_id: <Paste CLIENT_ID here or use a GitHub variable>
-        client_secret: ${{ secrets.ZSCAN_CLIENT_SECRET }}
-        app_file: <apk path>
-        team_name: Default
+- uses: Zimperium/zshield-pro-plugin-github@v0.1.0
 ```
 
-This enables before / after security comparisons.
-- [Zimperium zScan Plugin](https://github.com/Zimperium/zScanMarketplace)
+If you are testing the action from this same repository, use the local path instead:
 
+```yaml
+- uses: actions/checkout@v4
+- uses: ./
+```
 
----
+## Android Example
 
-## References
+```yaml
+jobs:
+  protect-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
-- [Zimperium MAPS](https://www.zimperium.com/mobile-app-protection/)
-- [GitHub Actions Documentation](https://docs.github.com/en/actions)
-- [Managing GitHub Secrets](https://docs.github.com/en/actions/security-guides/encrypted-secrets)
+      - name: Protect Android app
+        id: zshield
+        uses: Zimperium/zshield-pro-plugin-github@v0.1.0
+        with:
+          console_url: https://ziap.zimperium.com
+          client_id: ${{ vars.Z_CLIENT_ID }}
+          client_secret: ${{ secrets.Z_CLIENT_SECRET }}
+          app_file: app/build/outputs/**/*.aab
+          team_name: Apps
+          group_name: Default Group
+          app_protection_request_file: .github/zshield-policy.json
 
----
+      - name: Upload protected artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: protected-android
+          path: ${{ steps.zshield.outputs.protected_file }}
+```
+
+## iOS Example
+
+```yaml
+jobs:
+  protect-ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Protect iOS app
+        id: zshield
+        uses: Zimperium/zshield-pro-plugin-github@v0.1.0
+        with:
+          console_url: https://ziap.zimperium.com
+          client_id: ${{ vars.Z_CLIENT_ID }}
+          client_secret: ${{ secrets.Z_CLIENT_SECRET }}
+          app_file: build/**/*.ipa
+          team_name: Apps
+          group_name: Default Group
+          app_protection_request: |
+            {
+              "description": "CI iOS protection",
+              "runtimeProtection": true,
+              "autoScanBuild": true
+            }
+
+      - name: Upload protected artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: protected-ios
+          path: ${{ steps.zshield.outputs.protected_file }}
+```
+
+## Behavior Notes
+
+- `team_name` and `group_name` are required inputs.
+- If `group_name` matches both a team-scoped group and a global group, the team-scoped group is used.
+- The action sanitizes logged signed URLs to avoid leaking the temporary signature.
+- Download validation checks for obvious HTML/XML error responses, minimum size, and ZIP magic for `.apk`, `.aab`, and `.ipa`.
+- The downloaded output filename is derived from `output_file`, then the server-provided name, then the original input filename.
+- Remote consumers must reference `Zimperium/zshield-pro-plugin-github@<tag-or-sha>`, not `zimperium/zshield-pro-action`.
+
+## Contributor Workflow
+
+```bash
+npm ci
+npm run lint
+npm test
+npm run build
+npm run verify:dist
+```
+
+`verify:dist` rebuilds the action bundle and fails if `dist/index.js` is out of date.
 
 ## License
 
-This plugin is licensed under the MIT License. By using this plugin, you agree to the following terms:
-
-```text
-MIT License
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
----
-
-## Enhancements
-
-Submitting improvements to the action is welcomed and all pull requests will be reviewed by Zimperium prior to approval.
+MIT
