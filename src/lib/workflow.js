@@ -2,8 +2,9 @@ const { finalizeResolvedApp } = require('./config');
 const { pollBuildUntilReady } = require('./polling');
 const { buildProtectionRequest } = require('./protection');
 const { resolveGroupSelection, resolveTeamId } = require('./resolution');
+const { validateInputArtifact: defaultValidateInputArtifact } = require('./artifacts');
 
-function createWorkflowRunner({ core, api, resolveAppFile, downloadArtifact, sleep }) {
+function createWorkflowRunner({ core, api, resolveAppFile, downloadArtifact, sleep, fs, validateInputArtifact = defaultValidateInputArtifact }) {
   return {
     async run(config) {
       core.debug(`Base URL: ${config.baseUrl}`);
@@ -13,6 +14,11 @@ function createWorkflowRunner({ core, api, resolveAppFile, downloadArtifact, sle
 
       const appFile = await resolveAppFile(config.appFilePattern);
       const resolvedConfig = finalizeResolvedApp(config, appFile);
+      validateInputArtifact({
+        fs,
+        filePath: resolvedConfig.appFile,
+        artifact: resolvedConfig.artifact
+      });
 
       const teams = await api.getTeams();
       const teamId = resolveTeamId(teams, resolvedConfig.teamName);

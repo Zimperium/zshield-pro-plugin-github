@@ -10,6 +10,7 @@ const {
   createDownloader,
   deriveOutputFilename,
   detectArtifactType,
+  validateInputArtifact,
   validateDownloadedArtifact
 } = require('../src/lib/artifacts');
 
@@ -22,18 +23,74 @@ function createTempFile(name, content) {
 
 test('detectArtifactType and deriveOutputFilename handle Android and iOS artifacts', () => {
   assert.equal(detectArtifactType('/tmp/app.apk').label, 'Android APK');
-  assert.equal(detectArtifactType('/tmp/app.ipa').label, 'iOS IPA');
+  assert.equal(detectArtifactType('/tmp/app.xcarchive.zip').label, 'iOS xcarchive ZIP');
   assert.throws(() => detectArtifactType('/tmp/app.xcarchive'), /Unsupported app file type/);
 
   const derived = deriveOutputFilename({
-    inputFile: '/tmp/My App.ipa',
+    inputFile: '/tmp/My App.xcarchive.zip',
     serverName: '',
     outputFile: '',
-    artifact: SUPPORTED_ARTIFACTS['.ipa'],
+    artifact: SUPPORTED_ARTIFACTS['.xcarchive.zip'],
     pathModule: path
   });
 
-  assert.equal(derived, 'My App_zshield_protected.ipa');
+  assert.equal(derived, 'My App_zshield_protected.xcarchive.zip');
+});
+
+test('validateInputArtifact enforces iOS archive requirements', () => {
+  const execCalls = [];
+  validateInputArtifact({
+    fs: {
+      mkdtempSync() {
+        return '/tmp/zshield-ios-123';
+      },
+      writeFileSync() {},
+      unlinkSync() {},
+      rmdirSync() {}
+    },
+    filePath: '/tmp/MyApp.xcarchive.zip',
+    artifact: SUPPORTED_ARTIFACTS['.xcarchive.zip'],
+    execFileSyncFn(command, args, options) {
+      execCalls.push([command, args]);
+      if (args[0] === '-Z1') {
+        return [
+          'MyApp.xcarchive/dSYMs/MyApp.app.dSYM/Contents/Resources/DWARF/MyApp',
+          'MyApp.xcarchive/Products/Applications/MyApp.app/MyApp'
+        ].join('\n');
+      }
+      if (args[0] === '-p') {
+        return Buffer.from('binary');
+      }
+      if (command.endsWith('/lipo')) {
+        return 'Architectures in the fat file: MyApp are: arm64';
+      }
+      throw new Error(`Unexpected command: ${command} ${args.join(' ')}`);
+    }
+  });
+
+  assert.equal(execCalls.length, 3);
+  assert.throws(
+    () =>
+      validateInputArtifact({
+        fs: {
+          mkdtempSync() {
+            return '/tmp/zshield-ios-456';
+          },
+          writeFileSync() {},
+          unlinkSync() {},
+          rmdirSync() {}
+        },
+        filePath: '/tmp/BadApp.xcarchive.zip',
+        artifact: SUPPORTED_ARTIFACTS['.xcarchive.zip'],
+        execFileSyncFn(command, args) {
+          if (args[0] === '-Z1') {
+            return 'BadApp.xcarchive/Products/Applications/BadApp.app/BadApp\n';
+          }
+          return '';
+        }
+      }),
+    /\.dSYM/
+  );
 });
 
 test('validateDownloadedArtifact rejects small or malformed archives', () => {
@@ -48,13 +105,13 @@ test('validateDownloadedArtifact rejects small or malformed archives', () => {
     /unexpectedly small/
   );
 
-  const invalidPath = createTempFile('invalid.ipa', Buffer.alloc(12000, 'A'));
+  const invalidPath = createTempFile('invalid.xcarchive.zip', Buffer.alloc(12000, 'A'));
   assert.throws(
     () =>
       validateDownloadedArtifact({
         fs,
         outPath: invalidPath,
-        artifact: SUPPORTED_ARTIFACTS['.ipa']
+        artifact: SUPPORTED_ARTIFACTS['.xcarchive.zip']
       }),
     /missing PK/
   );
@@ -78,7 +135,7 @@ test('downloader handles success and response validation', async () => {
             },
             request: {
               res: {
-                responseUrl: 'https://download.example/path/file.ipa'
+                responseUrl: 'https://download.example/path/file.xcarchive.zip'
               }
             },
             data: Readable.from(data)
@@ -102,13 +159,13 @@ test('downloader handles success and response validation', async () => {
 
     const outPath = await downloader({
       signedUrl: 'https://signed.example/file',
-      inputFile: '/tmp/MyApp.ipa',
-      serverName: 'Signed Output.ipa',
+      inputFile: '/tmp/MyApp.xcarchive.zip',
+      serverName: 'Signed Output.xcarchive.zip',
       outputFile: '',
-      artifact: SUPPORTED_ARTIFACTS['.ipa']
+      artifact: SUPPORTED_ARTIFACTS['.xcarchive.zip']
     });
 
-    assert.equal(outPath, 'Signed_Output.ipa');
+    assert.equal(outPath, 'Signed_Output.xcarchive.zip');
     assert.equal(fs.existsSync(path.join(tempDir, outPath)), true);
 
     const failingDownloader = createDownloader({

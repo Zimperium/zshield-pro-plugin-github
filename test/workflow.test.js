@@ -52,23 +52,34 @@ test('workflow runner executes the happy path end to end with injected dependenc
       },
       async getProtectedLink() {
         calls.push('getProtectedLink');
-        return { name: 'Protected Build.ipa', url: 'https://signed.example/file' };
+        return { name: 'Protected Build.xcarchive.zip', url: 'https://signed.example/file' };
       }
     },
     async resolveAppFile() {
       calls.push('resolveAppFile');
-      return '/tmp/app.ipa';
+      return '/tmp/app.xcarchive.zip';
     },
     async downloadArtifact(input) {
       calls.push(['downloadArtifact', input.artifact.extension, input.serverName]);
-      return 'Protected_Build.ipa';
+      return 'Protected_Build.xcarchive.zip';
     },
-    async sleep() {}
+    async sleep() {},
+    validateInputArtifact(input) {
+      calls.push(['validateInputArtifact', input.artifact.extension, input.filePath]);
+    },
+    fs: {
+      mkdtempSync() {
+        return '/tmp/zshield-ios-123';
+      },
+      writeFileSync() {},
+      unlinkSync() {},
+      rmdirSync() {}
+    }
   });
 
   await runner.run({
     baseUrl: 'https://ziap.zimperium.com',
-    appFilePattern: '*.ipa',
+    appFilePattern: '*.xcarchive.zip',
     teamName: 'Apps',
     groupName: 'Default Group',
     protectionJsonInline: '{"signatureVerification":false}',
@@ -81,7 +92,7 @@ test('workflow runner executes the happy path end to end with injected dependenc
 
   assert.equal(recorder.outputs.build_id, 'build-123');
   assert.equal(recorder.outputs.protected_url, 'https://signed.example/file');
-  assert.equal(recorder.outputs.protected_file, 'Protected_Build.ipa');
+  assert.equal(recorder.outputs.protected_file, 'Protected_Build.xcarchive.zip');
   assert.equal(recorder.secrets.includes('https://signed.example/file'), true);
   assert.deepEqual(calls[0], 'resolveAppFile');
 });

@@ -16,7 +16,7 @@ inputs:
     required: true
 
   app_file:
-    description: "Path or glob pattern to the mobile app binary (APK/AAB/IPA)"
+    description: "Path or glob pattern to the mobile app binary (APK/AAB/.xcarchive.zip)"
     required: true
 
   team_name:

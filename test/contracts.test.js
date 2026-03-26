@@ -21,7 +21,7 @@ test('README references all action inputs and supported platforms', () => {
 
   assert.match(readme, /\.apk/);
   assert.match(readme, /\.aab/);
-  assert.match(readme, /\.ipa/);
+  assert.match(readme, /\.xcarchive\.zip/);
 });
 
 test('action manifest keeps team_name and group_name required', () => {

@@ -69,11 +69,11 @@ test('normalizeInputs rejects invalid URL and numeric values', () => {
 test('finalizeResolvedApp annotates supported artifact type', () => {
   const resolved = finalizeResolvedApp(
     {
-      appFilePattern: '*.ipa'
+      appFilePattern: '*.xcarchive.zip'
     },
-    '/tmp/MyApp.ipa'
+    '/tmp/MyApp.xcarchive.zip'
   );
 
-  assert.equal(resolved.appFile, '/tmp/MyApp.ipa');
-  assert.equal(resolved.artifact.extension, '.ipa');
+  assert.equal(resolved.appFile, '/tmp/MyApp.xcarchive.zip');
+  assert.equal(resolved.artifact.extension, '.xcarchive.zip');
 });

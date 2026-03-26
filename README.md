@@ -26,11 +26,17 @@ The action currently supports exactly these input artifact types:
 
 - `.apk`
 - `.aab`
-- `.ipa`
+- `.xcarchive.zip`
 
 Unsupported file types fail before upload with a deterministic error.
 
 The action requires `app_file` to resolve to exactly one file.
+
+For iOS, the action enforces these zShield upload requirements before the file is submitted:
+
+- upload format must be `.xcarchive.zip`
+- the archive must contain a `.dSYM`
+- the main app binary must include `arm64`
 
 ## Required Permissions
 
@@ -53,7 +59,7 @@ These credentials provide:
 | `console_url` | Yes | Full Zimperium tenant base URL such as `https://ziap.zimperium.com`. |
 | `client_id` | Yes | Zimperium API client ID. |
 | `client_secret` | Yes | Zimperium API client secret. |
-| `app_file` | Yes | Path or glob for the mobile binary. Must resolve to exactly one `.apk`, `.aab`, or `.ipa` file. |
+| `app_file` | Yes | Path or glob for the mobile binary. Must resolve to exactly one `.apk`, `.aab`, or `.xcarchive.zip` file. |
 | `team_name` | Yes | Team name to resolve before protection. |
 | `group_name` | Yes | Policy group name. Team-scoped groups take precedence over global groups. |
 | `app_protection_request` | No | Inline JSON protection payload. |
@@ -168,7 +174,7 @@ jobs:
           console_url: https://ziap.zimperium.com
           client_id: ${{ vars.Z_CLIENT_ID }}
           client_secret: ${{ secrets.Z_CLIENT_SECRET }}
-          app_file: build/**/*.ipa
+          app_file: build/**/*.xcarchive.zip
           team_name: Apps
           group_name: Default Group
           app_protection_request: |
@@ -190,7 +196,8 @@ jobs:
 - `team_name` and `group_name` are required inputs.
 - If `group_name` matches both a team-scoped group and a global group, the team-scoped group is used.
 - The action sanitizes logged signed URLs to avoid leaking the temporary signature.
-- Download validation checks for obvious HTML/XML error responses, minimum size, and ZIP magic for `.apk`, `.aab`, and `.ipa`.
+- iOS uploads must be `.xcarchive.zip` files with a `.dSYM`, and the main app binary must report `arm64`.
+- Download validation checks for obvious HTML/XML error responses, minimum size, and ZIP magic for `.apk`, `.aab`, and `.xcarchive.zip`.
 - The downloaded output filename is derived from `output_file`, then the server-provided name, then the original input filename.
 - Remote consumers must reference `Zimperium/zshield-pro-plugin-github@<tag-or-sha>`, not `zimperium/zshield-pro-action`.
 

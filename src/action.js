@@ -86,7 +86,8 @@ async function run() {
     api,
     resolveAppFile,
     downloadArtifact,
-    sleep: runtime.sleep
+    sleep: runtime.sleep,
+    fs
   });
 
   await runner.run(config);

@@ -1,22 +1,43 @@
+const { execFileSync } = require('child_process');
 const { PassThrough } = require('stream');
+const os = require('os');
+const path = require('path');
 
 const SUPPORTED_ARTIFACTS = {
   '.apk': { extension: '.apk', label: 'Android APK', isZipLike: true, minBytes: 10000 },
   '.aab': { extension: '.aab', label: 'Android App Bundle', isZipLike: true, minBytes: 10000 },
-  '.ipa': { extension: '.ipa', label: 'iOS IPA', isZipLike: true, minBytes: 10000 }
+  '.xcarchive.zip': {
+    extension: '.xcarchive.zip',
+    label: 'iOS xcarchive ZIP',
+    isZipLike: true,
+    minBytes: 10000,
+    preUploadValidator: validateIosArchiveUpload
+  }
 };
 
-function detectArtifactType(filePath, pathModule = require('path')) {
-  const extension = pathModule.extname(filePath).toLowerCase();
-  const artifact = SUPPORTED_ARTIFACTS[extension];
+function detectArtifactType(filePath, pathModule = path) {
+  const normalizedPath = String(filePath).toLowerCase();
+  const supportedExtension = Object.keys(SUPPORTED_ARTIFACTS)
+    .sort((left, right) => right.length - left.length)
+    .find((extension) => normalizedPath.endsWith(extension));
+
+  const artifact = supportedExtension ? SUPPORTED_ARTIFACTS[supportedExtension] : null;
   if (!artifact) {
-    throw new Error(`Unsupported app file type "${extension || '<none>'}". Supported: .apk, .aab, .ipa`);
+    const actualExtension = pathModule.extname(filePath).toLowerCase() || '<none>';
+    throw new Error(`Unsupported app file type "${actualExtension}". Supported: .apk, .aab, .xcarchive.zip`);
   }
   return artifact;
 }
 
-function deriveOutputFilename({ inputFile, serverName, outputFile, artifact, pathModule = require('path') }) {
-  const baseName = pathModule.basename(inputFile, pathModule.extname(inputFile));
+function stripArtifactExtension(filePath, artifact, pathModule = path) {
+  if (filePath.toLowerCase().endsWith(artifact.extension)) {
+    return pathModule.basename(filePath, artifact.extension);
+  }
+  return pathModule.basename(filePath, pathModule.extname(filePath));
+}
+
+function deriveOutputFilename({ inputFile, serverName, outputFile, artifact, pathModule = path }) {
+  const baseName = stripArtifactExtension(inputFile, artifact, pathModule);
   const fallback = `${baseName}_zshield_protected${artifact.extension}`;
 
   if (outputFile) {
@@ -34,6 +55,78 @@ function cloneReadable(stream) {
   const clone = new PassThrough();
   stream.pipe(clone);
   return clone;
+}
+
+function listZipEntries(filePath, execFileSyncFn = execFileSync) {
+  return execFileSyncFn('/usr/bin/unzip', ['-Z1', filePath], { encoding: 'utf8' })
+    .split('\n')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+function findMainAppBinary(entries) {
+  const appEntries = entries.filter((entry) => /(^|\/)Products\/Applications\/[^/]+\.app\/[^/]+$/.test(entry));
+  return appEntries.find((entry) => {
+    const appName = entry.match(/\/([^/]+)\.app\/([^/]+)$/);
+    return appName && appName[1] === appName[2];
+  }) || null;
+}
+
+function extractZipEntryToTemp({ archivePath, zipEntryPath, fs, execFileSyncFn = execFileSync }) {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zshield-ios-'));
+  const outPath = path.join(tempDir, path.basename(zipEntryPath));
+  const binary = execFileSyncFn('/usr/bin/unzip', ['-p', archivePath, zipEntryPath], { encoding: 'buffer' });
+  fs.writeFileSync(outPath, binary);
+  return outPath;
+}
+
+function detectAppleArchitectures(binaryPath, execFileSyncFn = execFileSync) {
+  try {
+    const lipoOutput = execFileSyncFn('/usr/bin/lipo', ['-info', binaryPath], { encoding: 'utf8' }).toLowerCase();
+    return lipoOutput;
+  } catch (_) {
+    return execFileSyncFn('/usr/bin/file', ['-b', binaryPath], { encoding: 'utf8' }).toLowerCase();
+  }
+}
+
+function validateIosArchiveUpload(filePath, options = {}) {
+  const fs = options.fs || require('fs');
+  const execFileSyncFn = options.execFileSync || execFileSync;
+
+  const entries = listZipEntries(filePath, execFileSyncFn);
+  if (!entries.some((entry) => entry.includes('.dSYM/'))) {
+    throw new Error('iOS uploads must be compressed .xcarchive.zip files that contain a .dSYM.');
+  }
+
+  const mainBinaryEntry = findMainAppBinary(entries);
+  if (!mainBinaryEntry) {
+    throw new Error('iOS uploads must contain a main app binary under Products/Applications/*.app/.');
+  }
+
+  const extractedBinaryPath = extractZipEntryToTemp({
+    archivePath: filePath,
+    zipEntryPath: mainBinaryEntry,
+    fs,
+    execFileSyncFn
+  });
+
+  try {
+    const architectureInfo = detectAppleArchitectures(extractedBinaryPath, execFileSyncFn);
+    if (!architectureInfo.includes('arm64')) {
+      throw new Error(`Only 64-bit ARM iOS apps are supported. Detected architectures: ${architectureInfo.trim()}`);
+    }
+  } finally {
+    try {
+      fs.unlinkSync(extractedBinaryPath);
+      fs.rmdirSync(path.dirname(extractedBinaryPath));
+    } catch (_) {}
+  }
+}
+
+function validateInputArtifact({ fs, filePath, artifact, execFileSyncFn = execFileSync }) {
+  if (artifact.preUploadValidator) {
+    artifact.preUploadValidator(filePath, { fs, execFileSync: execFileSyncFn });
+  }
 }
 
 function validateDownloadedArtifact({ fs, outPath, artifact }) {
@@ -126,5 +219,6 @@ module.exports = {
   createDownloader,
   deriveOutputFilename,
   detectArtifactType,
+  validateInputArtifact,
   validateDownloadedArtifact
 };
