@@ -36,7 +36,8 @@ For iOS, the action enforces these zShield upload requirements before the file i
 
 - upload format must be `.xcarchive.zip`
 - the archive must contain a `.dSYM`
-- the main app binary must include `arm64`
+- only 64-bit ARM apps are supported
+- the plugin validates this by checking the main app binary for `arm64` before upload
 
 ## Required Permissions
 
@@ -196,7 +197,10 @@ jobs:
 - `team_name` and `group_name` are required inputs.
 - If `group_name` matches both a team-scoped group and a global group, the team-scoped group is used.
 - The action sanitizes logged signed URLs to avoid leaking the temporary signature.
-- iOS uploads must be `.xcarchive.zip` files with a `.dSYM`, and the main app binary must report `arm64`.
+- For iOS/iPadOS, only 64-bit ARM apps are supported.
+- iOS uploads must be `.xcarchive.zip` files with a `.dSYM`.
+- zShield protection applies only to the main app binary and does not extend to plugins or frameworks.
+- The plugin currently validates the main app binary for `arm64` before upload.
 - Download validation checks for obvious HTML/XML error responses, minimum size, and ZIP magic for `.apk`, `.aab`, and `.xcarchive.zip`.
 - The downloaded output filename is derived from `output_file`, then the server-provided name, then the original input filename.
 - Remote consumers must reference `Zimperium/zshield-pro-plugin-github@<tag-or-sha>`, not `zimperium/zshield-pro-action`.
