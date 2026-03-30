@@ -105,30 +105,30 @@ When `signatureVerification` is `false`, `certificate_file` is ignored.
 | `protected_file` | Local filename of the downloaded protected artifact. |
 | `protected_url` | Signed download URL. This is treated as a secret output and must not be logged raw. |
 
-## Publishing Privately
+## How To Implement
 
-This action is intended to work as a private GitHub Action repository. To publish and consume it privately:
+To use the public action in a customer repository:
 
-1. Commit `action.yml`, source files, and built `dist/index.js`.
-2. Push the repository to GitHub as a private repository.
-3. Create and push a version tag such as `v0.1.0`.
-4. In the action repository, open `Settings` -> `Actions` -> `General`.
-5. Under access settings, allow this private repository to be used by other repositories in the same organization.
-6. In each consuming repository, ensure Actions policy allows private actions from your organization.
+1. Store the Zimperium API credentials in GitHub Actions secrets or variables.
+2. Add a workflow step that references `Zimperium/zshield-pro-plugin-github@<tag-or-sha>`.
+3. Pass a single supported artifact path through `app_file`.
+4. Provide the target `team_name` and `group_name`.
+5. Optionally provide a protection request inline or by file.
+6. Upload or consume the `protected_file` output in later workflow steps.
 
-Use a tag or commit SHA in consuming workflows. Do not depend on a branch name for production use.
+Use a release tag or commit SHA in customer workflows. Do not depend on a branch name for production use.
 
-Example:
+Minimal example:
 
 ```yaml
 - uses: Zimperium/zshield-pro-plugin-github@v0.1.0
-```
-
-If you are testing the action from this same repository, use the local path instead:
-
-```yaml
-- uses: actions/checkout@v4
-- uses: ./
+  with:
+    console_url: https://ziap.zimperium.com
+    client_id: ${{ vars.Z_CLIENT_ID }}
+    client_secret: ${{ secrets.Z_CLIENT_SECRET }}
+    app_file: app/build/outputs/**/*.aab
+    team_name: Apps
+    group_name: Default Group
 ```
 
 ## Android Example
@@ -219,30 +219,4 @@ npm run verify:dist
 
 ## License
 
-This script is licensed under the MIT License. By using this plugin, you agree to the following terms:
-
-```text
-MIT License
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-## Enhancements
-
-Submitting improvements to the plugin is welcomed and all pull requests will be approved by Zimperium after review.
+MIT
