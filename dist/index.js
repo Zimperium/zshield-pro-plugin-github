@@ -29451,6 +29451,8 @@ const { PassThrough } = __nccwpck_require__(2203);
 const os = __nccwpck_require__(857);
 const path = __nccwpck_require__(6928);
 
+const ZIP_LIST_MAX_BUFFER = 64 * 1024 * 1024;
+
 const SUPPORTED_ARTIFACTS = {
   '.apk': { extension: '.apk', label: 'Android APK', isZipLike: true, minBytes: 10000 },
   '.aab': { extension: '.aab', label: 'Android App Bundle', isZipLike: true, minBytes: 10000 },
@@ -29506,7 +29508,10 @@ function cloneReadable(stream) {
 }
 
 function listZipEntries(filePath, execFileSyncFn = execFileSync) {
-  return execFileSyncFn('/usr/bin/unzip', ['-Z1', filePath], { encoding: 'utf8' })
+  return execFileSyncFn('/usr/bin/unzip', ['-Z1', filePath], {
+    encoding: 'utf8',
+    maxBuffer: ZIP_LIST_MAX_BUFFER
+  })
     .split('\n')
     .map((entry) => entry.trim())
     .filter(Boolean);
@@ -29523,8 +29528,13 @@ function findMainAppBinary(entries) {
 function extractZipEntryToTemp({ archivePath, zipEntryPath, fs, execFileSyncFn = execFileSync }) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zshield-ios-'));
   const outPath = path.join(tempDir, path.basename(zipEntryPath));
-  const binary = execFileSyncFn('/usr/bin/unzip', ['-p', archivePath, zipEntryPath], { encoding: 'buffer' });
-  fs.writeFileSync(outPath, binary);
+
+  // Extract directly to disk to avoid buffering large iOS binaries in memory.
+  execFileSyncFn('/usr/bin/unzip', ['-qq', '-o', '-j', archivePath, zipEntryPath, '-d', tempDir], {
+    encoding: 'utf8',
+    maxBuffer: 1024 * 1024
+  });
+
   return outPath;
 }
 
@@ -29565,8 +29575,7 @@ function validateIosArchiveUpload(filePath, options = {}) {
     }
   } finally {
     try {
-      fs.unlinkSync(extractedBinaryPath);
-      fs.rmdirSync(path.dirname(extractedBinaryPath));
+      fs.rmSync(path.dirname(extractedBinaryPath), { recursive: true, force: true });
     } catch (_) {}
   }
 }
