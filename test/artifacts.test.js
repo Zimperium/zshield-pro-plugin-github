@@ -58,8 +58,8 @@ test('validateInputArtifact enforces iOS archive requirements', () => {
           'MyApp.xcarchive/Products/Applications/MyApp.app/MyApp'
         ].join('\n');
       }
-      if (args[0] === '-p') {
-        return Buffer.from('binary');
+      if (args[0] === '-qq') {
+        return '';
       }
       if (command.endsWith('/lipo')) {
         return 'Architectures in the fat file: MyApp are: arm64';
